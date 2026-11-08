@@ -1,0 +1,44 @@
+name: Keep scheduled checks active
+on:
+  schedule:
+    - cron: '17 4 1 * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: heartbeat-keepalive
+  cancel-in-progress: false
+jobs:
+  keepalive:
+    if: github.repository == 'jimmy-academia/solid-heartbeat-watch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write
+    steps:
+      - name: Record monthly repository activity without changing files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_DEFAULT_BRANCH: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import json, os, urllib.parse, urllib.request
+          base = 'https://api.github.com/repos/' + os.environ['GH_REPOSITORY']
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                     'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+                     'Content-Type': 'application/json'}
+          def api(path, method='GET', body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  return json.load(response)
+          branch = urllib.parse.quote(os.environ['GH_DEFAULT_BRANCH'], safe='')
+          parent = api('/git/ref/heads/' + branch)['object']['sha']
+          tree = api('/git/commits/' + parent)['tree']['sha']
+          commit = api('/git/commits', 'POST', {
+              'message': 'Keep scheduled heartbeat checks active', 'tree': tree, 'parents': [parent]})
+          api('/git/refs/heads/' + branch, 'PATCH', {'sha': commit['sha'], 'force': False})
+          print('Recorded repository activity; source files unchanged.')
+          PY
